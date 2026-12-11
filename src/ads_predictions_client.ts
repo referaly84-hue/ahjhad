@@ -2472,7 +2472,7 @@ function openExternalSafeUrl(rawUrl: string) {
   const safe = safeExternalUrl(rawUrl);
   if (!safe) return;
   const wa = window.Telegram?.WebApp;
-  const normalizedTg = safe.replace(/^https?:\/\/telegram\.me\//i, 'https://t.me/');
+  const normalizedTg = safe.replace(/^https?:\/\/(?:telegram\.me|t\.me)\//i, 'https://t.me/');
   try {
     if (wa && (/^https:\/\/t\.me\//i.test(normalizedTg) || /^tg:\/\//i.test(normalizedTg))) {
       if (typeof wa.openTelegramLink === 'function' && /^https:\/\/t\.me\//i.test(normalizedTg)) {
@@ -2602,6 +2602,9 @@ export async function runMgramBlock(
   setMgramCooldownMs(cdMs);
 
   if (startRes?.completed && startRes?.adProof) {
+    if (startRes?.shownReplyAd) {
+      toast('Реклама MGRAM отправлена вам в чат Telegram-бота!');
+    }
     return {
       adProof: String(startRes.adProof),
       blockKey,

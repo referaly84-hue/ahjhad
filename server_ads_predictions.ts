@@ -5936,17 +5936,17 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     });
   });
 
-  // ─── MGRAM (api.mgram.biz) Unlimited 2s-Pause Ad Tasks & Webhook ───────────
+  // ─── MGRAM (api.mgram.biz) Unlimited 2s-Pause Ad Tasks, Reply-Ads & Webhook ─
   interface PendingMgramSession {
     token: string;
     blockKey: string;
     actorKey: string;
     tgId: string;
-    taskIds: number[];
+    taskIds: string[];
     createdAt: number;
     completed: boolean;
     proofToken?: string;
-    webhookConfirmedIds: Set<number>;
+    webhookConfirmedIds: Set<string>;
   }
   const mgramSessions = new Map<string, PendingMgramSession>();
   const mgramCooldowns = new Map<string, number>();
@@ -5968,16 +5968,16 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
   async function callMgramApi(
     apiKey: string,
     method: 'GET' | 'POST',
-    endpointPath: '/bot' | '/tasks' | '/tasks/check',
+    endpointPath: '/bot' | '/tasks' | '/tasks/check' | '/reply-ads/show',
     bodyObj?: Record<string, any>
-  ): Promise<{ ok: boolean; status: number; data?: any; error?: string }> {
+  ): Promise<{ ok: boolean; status: number; data?: any; error?: string; retryAfterSec?: number }> {
     if (!apiKey) return { ok: false, status: 401, error: 'Токен MGRAM не настроен' };
     try {
       const resp = await fetch(`${MGRAM_BASE_URL}${endpointPath}`, {
         method,
         headers: {
           Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
+          ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
           Accept: 'application/json',
         },
         ...(method === 'POST' ? { body: JSON.stringify(bodyObj || {}) } : {}),
@@ -5992,8 +5992,17 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         return { ok: false, status: resp.status, error: `MGRAM вернул некорректный ответ (${resp.status})` };
       }
       if (!resp.ok || json?.ok === false) {
-        const msg = String(json?.message || json?.error?.message || json?.error || `MGRAM HTTP ${resp.status}`).slice(0, 220);
-        return { ok: false, status: resp.status, data: json, error: msg };
+        const retryAfterRaw = Number(resp.headers.get('retry-after') || 0);
+        const code = String(json?.error?.code || '').trim();
+        const rawMsg = String(json?.message || json?.error?.message || (typeof json?.error === 'string' ? json.error : '') || `MGRAM HTTP ${resp.status}`).slice(0, 220);
+        const msg = code ? `[${resp.status} ${code}] ${rawMsg}` : `[${resp.status}] ${rawMsg}`;
+        return {
+          ok: false,
+          status: resp.status,
+          data: json,
+          error: msg,
+          ...(Number.isFinite(retryAfterRaw) && retryAfterRaw > 0 ? { retryAfterSec: retryAfterRaw } : {}),
+        };
       }
       return { ok: true, status: resp.status, data: json };
     } catch (err: any) {
@@ -6001,10 +6010,16 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     }
   }
 
+  function extractMgramPayload(data: any): Record<string, any> {
+    const inner = data?.data ?? data?.result ?? data ?? {};
+    if (Array.isArray(inner)) return { tasks: inner };
+    return inner && typeof inner === 'object' ? inner : {};
+  }
+
   function normalizeMgramTasks(rawTasks: any) {
     if (!Array.isArray(rawTasks)) return [];
     const out: Array<{
-      id: number;
+      id: string;
       type: string;
       title: string;
       username: string;
@@ -6012,22 +6027,29 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       buttonText: string;
       completed: boolean;
     }> = [];
-    for (const item of rawTasks) {
+    for (let idx = 0; idx < rawTasks.length; idx++) {
+      const item = rawTasks[idx];
       if (!item || typeof item !== 'object') continue;
-      const numId = Number(item.id);
-      if (!Number.isFinite(numId) || numId <= 0) continue;
-      const username = String(item.username || '').replace(/^@/, '').trim();
-      const rawLink = isSafeOutboundExternalUrl(item.link || item.url);
+      const rawId = item.id ?? item.task_id ?? item.taskId ?? item.signature;
+      const id = String(rawId ?? '').trim() || `mg_${idx}`;
+      const username = String(item.username || item.channel_username || '').replace(/^@/, '').trim();
+      const rawLink = isSafeOutboundExternalUrl(
+        item.link || item.url || item.invite_link || item.channel_url || item.bot_link
+      );
       const link = rawLink || (/^[A-Za-z0-9_]{3,64}$/.test(username) ? `https://t.me/${username}` : '');
       const statusLow = String(item.status || '').trim().toLowerCase();
-      const completed = item.earned === true || ['completed', 'done', 'subscribed', 'ok', 'success'].includes(statusLow);
+      const completed =
+        item.earned === true ||
+        item.completed === true ||
+        item.is_completed === true ||
+        ['completed', 'done', 'subscribed', 'ok', 'success'].includes(statusLow);
       out.push({
-        id: Math.trunc(numId),
+        id,
         type: String(item.type || 'channel').trim().slice(0, 40),
-        title: String(item.title || item.name || 'Задание MGRAM').trim().slice(0, 140) || 'Задание MGRAM',
+        title: String(item.title || item.name || item.text || item.description || item.channel_title || 'Задание MGRAM').trim().slice(0, 140) || 'Задание MGRAM',
         username,
         link,
-        buttonText: String(item.button_text || 'Перейти').trim().slice(0, 60) || 'Перейти',
+        buttonText: String(item.button_text || item.buttonText || item.btn_text || 'Перейти').trim().slice(0, 60) || 'Перейти',
         completed,
       });
     }
@@ -6088,25 +6110,22 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       });
     }
 
-    const { tgIdStr, tgIdNum, tgLang, hints } = resolveFlyeroTgId(ctx, req);
+    const { tgIdStr, tgIdNum, tgLang } = resolveFlyeroTgId(ctx, req);
     if (!tgIdNum || !Number.isFinite(tgIdNum)) {
       return ctx.fail(res, 'Для выполнения рекламы MGRAM откройте игру в Telegram Mini App или привяжите Telegram к аккаунту.');
     }
 
-    const rawInit = typeof req.body?.tgInitData === 'string' ? req.body.tgInitData.trim() : '';
-    const firstName = String(req.body?.tgUser?.first_name || hints.name || '').trim().slice(0, 64);
-    const username = String(req.body?.tgUser?.username || hints.username || '').replace(/^@/, '').trim().slice(0, 64);
-    const isPremium = typeof req.body?.tgUser?.is_premium === 'boolean' ? req.body.tgUser.is_premium : undefined;
-
-    const apiRes = await callMgramApi(cfg.apiKey, 'POST', '/tasks', {
-      user_id: Math.trunc(tgIdNum),
-      limit: 3,
+    const userIdNum = Math.trunc(tgIdNum);
+    // Official MGRAM POST /tasks body: { user_id, language_code? } (fallback to { user_id } on HTTP 400)
+    let apiRes = await callMgramApi(cfg.apiKey, 'POST', '/tasks', {
+      user_id: userIdNum,
       ...(tgLang ? { language_code: tgLang } : {}),
-      ...(firstName ? { first_name: firstName } : {}),
-      ...(username ? { username } : {}),
-      ...(isPremium !== undefined ? { is_premium: isPremium } : {}),
-      ...(rawInit ? { init_data: rawInit.slice(0, 4096) } : {}),
     });
+    if (!apiRes.ok && apiRes.status === 400 && tgLang) {
+      apiRes = await callMgramApi(cfg.apiKey, 'POST', '/tasks', {
+        user_id: userIdNum,
+      });
+    }
 
     if (!apiRes.ok) {
       pushAdEvent(ctx, {
@@ -6117,63 +6136,100 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         tgId: tgIdStr,
         detail: `MGRAM /tasks ошибка: ${apiRes.error}`,
       });
-      return ctx.fail(res, `Сервис MGRAM временно недоступен: ${apiRes.error}`);
+      return ctx.fail(res, `Сервис MGRAM вернул ошибку: ${apiRes.error}`);
     }
 
-    const payload = apiRes.data?.data || {};
+    const payload = extractMgramPayload(apiRes.data);
     const tasks = normalizeMgramTasks(payload.tasks);
     const incomplete = tasks.filter((t) => !t.completed && t.link).slice(0, 1);
 
-    // Never issue a free adProof on /start (even if MGRAM returns skip: true or all_done)
-    if (!incomplete.length) {
+    if (incomplete.length > 0) {
+      const sessionToken = 'mgs_' + crypto.randomBytes(14).toString('hex');
+      mgramSessions.set(sessionToken, {
+        token: sessionToken,
+        blockKey,
+        actorKey: actor.actorKey,
+        tgId: tgIdStr,
+        taskIds: incomplete.map((t) => t.id),
+        createdAt: now,
+        completed: false,
+        webhookConfirmedIds: new Set<string>(),
+      });
+      const mgStat = ensureDbAdStat(db, 'mgram_global');
+      mgStat.shown = Number(mgStat.shown || 0) + 1;
+      mgStat.lastAt = now;
       pushAdEvent(ctx, {
-        type: 'cancel',
+        type: 'start',
         blockKey,
         blockId: 'mgram',
         actorKey: actor.actorKey,
         tgId: tgIdStr,
-        detail: `MGRAM /tasks не выдал доступных заданий (${String(payload.reason || payload.status || (payload.skip ? 'skip' : 'empty'))}) — без начисления`,
+        detail: `Показано задание MGRAM (#${incomplete.map((t) => t.id).join(', ')})`,
       });
-      return ctx.fail(res, 'В MGRAM сейчас нет доступных рекламных заданий для вашего аккаунта — попробуйте чуть позже или используйте Adsgram.');
+
+      return res.json({
+        ok: 1,
+        completed: false,
+        sessionToken,
+        cooldownMs: MGRAM_COOLDOWN_MS,
+        tasks: incomplete.map((t) => ({
+          id: t.id,
+          type: t.type,
+          title: t.title,
+          username: t.username,
+          link: t.link,
+          buttonText: t.buttonText,
+        })),
+      });
     }
 
-    const sessionToken = 'mgs_' + crypto.randomBytes(14).toString('hex');
-    mgramSessions.set(sessionToken, {
-      token: sessionToken,
-      blockKey,
-      actorKey: actor.actorKey,
-      tgId: tgIdStr,
-      taskIds: incomplete.map((t) => t.id),
-      createdAt: now,
-      completed: false,
-      webhookConfirmedIds: new Set<number>(),
+    // No subscription tasks available (skip: true or empty): check MGRAM Reply-Ads (POST /reply-ads/show)
+    const replyRes = await callMgramApi(cfg.apiKey, 'POST', '/reply-ads/show', {
+      user_id: userIdNum,
     });
-    const mgStat = ensureDbAdStat(db, 'mgram_global');
-    mgStat.shown = Number(mgStat.shown || 0) + 1;
-    mgStat.lastAt = now;
+    const replyPayload = replyRes.ok ? extractMgramPayload(replyRes.data) : {};
+    const replyShown = Boolean(
+      replyRes.ok && (replyPayload.shown === true || replyRes.data?.shown === true)
+    );
+
+    if (replyShown) {
+      const mgStat = ensureDbAdStat(db, 'mgram_global');
+      mgStat.shown = Number(mgStat.shown || 0) + 1;
+      const adProof = issueMgramProofToken(db, blockKey, actor.actorKey, tgIdStr, now);
+      pushAdEvent(ctx, {
+        type: 'complete',
+        blockKey,
+        blockId: 'mgram',
+        actorKey: actor.actorKey,
+        tgId: tgIdStr,
+        detail: `MGRAM /reply-ads/show: реклама отправлена ботом (shown=true)`,
+      });
+      ctx.save();
+      return res.json({
+        ok: 1,
+        completed: true,
+        shownReplyAd: true,
+        adProof,
+        cooldownMs: MGRAM_COOLDOWN_MS,
+      });
+    }
+
+    const skipReason = String(
+      payload.reason || payload.status || (payload.skip ? 'skip=true' : (tasks.length ? 'no_links_or_done' : 'empty_tasks'))
+    );
+    const replyInfo = replyRes.ok ? 'reply-ads: shown=false' : `reply-ads: ${replyRes.error || replyRes.status}`;
     pushAdEvent(ctx, {
-      type: 'start',
+      type: 'cancel',
       blockKey,
       blockId: 'mgram',
       actorKey: actor.actorKey,
       tgId: tgIdStr,
-      detail: `Показано задание MGRAM (#${incomplete.map((t) => t.id).join(', ')})`,
+      detail: `MGRAM без начисления (/tasks: ${skipReason}; ${replyInfo})`,
     });
-
-    return res.json({
-      ok: 1,
-      completed: false,
-      sessionToken,
-      cooldownMs: MGRAM_COOLDOWN_MS,
-      tasks: incomplete.map((t) => ({
-        id: t.id,
-        type: t.type,
-        title: t.title,
-        username: t.username,
-        link: t.link,
-        buttonText: t.buttonText,
-      })),
-    });
+    return ctx.fail(
+      res,
+      `В MGRAM сейчас нет активных заданий для вас (/tasks: ${skipReason}) и Показы не отправили рекламу (${replyInfo}). Попробуйте позже или выберите Adsgram.`
+    );
   });
 
   app.post('/api/ads/mgram/check', async (req: any, res) => {
@@ -6189,7 +6245,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       return ctx.fail(res, 'Сессия MGRAM не найдена или истекла. Запустите задание заново.');
     }
     const actor = resolveActor(req);
-    const { tgIdStr, tgLang } = resolveFlyeroTgId(ctx, req);
+    const { tgIdStr } = resolveFlyeroTgId(ctx, req);
     if (sess.actorKey !== actor.actorKey && !(sess.tgId && sess.tgId === tgIdStr)) {
       return ctx.fail(res, 'Сессия MGRAM принадлежит другому пользователю.');
     }
@@ -6225,43 +6281,49 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     let incomplete: ReturnType<typeof normalizeMgramTasks> = [];
 
     if (!verifiedCompleted) {
-      const apiRes = await callMgramApi(cfg.apiKey, 'POST', '/tasks/check', {
-        user_id: Math.trunc(Number(sess.tgId)),
-        task_ids: sess.taskIds,
-        ...(tgLang ? { language_code: tgLang } : {}),
+      const userIdNum = Math.trunc(Number(sess.tgId));
+      const typedTaskIds = sess.taskIds.map((x) => (/^\d+$/.test(x) ? Number(x) : x));
+      let apiRes = await callMgramApi(cfg.apiKey, 'POST', '/tasks/check', {
+        user_id: userIdNum,
+        ...(typedTaskIds.length === 1 ? { task_id: typedTaskIds[0] } : { task_ids: typedTaskIds }),
       });
+      // Fallback to bare { user_id } per official MGRAM /tasks/check docs if server rejects task_id/task_ids
+      if (!apiRes.ok && apiRes.status === 400) {
+        apiRes = await callMgramApi(cfg.apiKey, 'POST', '/tasks/check', {
+          user_id: userIdNum,
+        });
+      }
 
       if (!apiRes.ok) {
         return ctx.fail(res, `Ошибка проверки MGRAM: ${apiRes.error}`);
       }
 
-      const payload = apiRes.data?.data || {};
+      const payload = extractMgramPayload(apiRes.data);
       const tasks = normalizeMgramTasks(payload.tasks);
       incomplete = tasks.filter((t) => !t.completed && t.link);
 
-      // Strict check: skip:true or empty tasks NEVER auto-credits; every target taskId must be explicitly marked completed/earned
-      if (payload.skip !== true) {
-        const taskMap = new Map<number, (typeof tasks)[number]>();
-        for (const t of tasks) taskMap.set(t.id, t);
+      const taskMap = new Map<string, (typeof tasks)[number]>();
+      for (const t of tasks) taskMap.set(t.id, t);
 
-        const everyTargetExplicitlyCompleted =
-          tasks.length > 0 &&
-          sess.taskIds.every((id) => {
-            const found = taskMap.get(id);
-            return Boolean(found && found.completed) || sess.webhookConfirmedIds.has(id) || mgramWebhookConfirmed.has(`${sess.tgId}:${id}`);
-          });
+      const everyTargetExplicitlyCompleted =
+        tasks.length > 0 &&
+        sess.taskIds.every((id) => {
+          const found = taskMap.get(id);
+          return Boolean(found && found.completed) || sess.webhookConfirmedIds.has(id) || mgramWebhookConfirmed.has(`${sess.tgId}:${id}`);
+        });
 
-        const completedArray: number[] = Array.isArray(payload.completed_tasks)
-          ? payload.completed_tasks.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n))
-          : [];
-        const everyTargetInCompletedArray =
-          completedArray.length > 0 && sess.taskIds.every((id) => completedArray.includes(id));
+      const completedArray: string[] = Array.isArray(payload.completed_tasks)
+        ? payload.completed_tasks.map((x: any) => String(x).trim()).filter(Boolean)
+        : [];
+      const everyTargetInCompletedArray =
+        completedArray.length > 0 && sess.taskIds.every((id) => completedArray.includes(id));
 
-        verifiedCompleted =
-          everyTargetExplicitlyCompleted ||
-          everyTargetInCompletedArray ||
-          (payload.completed === true && payload.earned === true && incomplete.length === 0);
-      }
+      // Official MGRAM /tasks/check returns { ok: true, data: { completed: true } }
+      verifiedCompleted =
+        everyTargetExplicitlyCompleted ||
+        everyTargetInCompletedArray ||
+        (payload.completed === true && incomplete.length === 0) ||
+        (payload.success === true && payload.completed !== false && incomplete.length === 0);
     }
 
     if (verifiedCompleted) {
@@ -6279,6 +6341,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         tgId: sess.tgId,
         detail: `MGRAM подтвердил выполнение задания #${sess.taskIds.join(', ')} (${sess.blockKey})`,
       });
+      ctx.save();
       return res.json({
         ok: 1,
         completed: true,
@@ -6299,7 +6362,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         link: t.link,
         buttonText: t.buttonText,
       })),
-      message: 'Задание ещё не выполнено. Перейдите по ссылке, полностью выполните условие и нажмите «Проверить».',
+      message: 'Задание ещё не выполнено. Перейдите по ссылке, полностью выполните условие и нажмите «Проверить выполнение».',
     });
   });
 
@@ -6310,9 +6373,19 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     if (!cfg.configured) {
       return res.status(503).json({ ok: false, error: 'MGRAM API key not configured' });
     }
-    const sigHeader = String(req.headers['x-mgram-signature'] || '').trim();
-    const tsHeader = String(req.headers['x-mgram-timestamp'] || '').trim();
-    if (!sigHeader || !tsHeader) {
+    const rawSigHeader = String(req.headers['x-mgram-signature'] || '').trim();
+    let tsHeader = String(req.headers['x-mgram-timestamp'] || req.headers['x-timestamp'] || '').trim();
+    let sigValue = rawSigHeader;
+
+    // Support both "t=...,v1=..." inside X-MGRAM-Signature and separate timestamp header
+    if (rawSigHeader.includes('t=') && rawSigHeader.includes('v1=')) {
+      const tMatch = rawSigHeader.match(/t=([^,\s]+)/);
+      const vMatch = rawSigHeader.match(/v1=([^,\s]+)/);
+      if (tMatch?.[1]) tsHeader = tMatch[1].trim();
+      if (vMatch?.[1]) sigValue = vMatch[1].trim();
+    }
+
+    if (!sigValue || !tsHeader) {
       return res.status(401).json({ ok: false, error: 'Missing MGRAM signature headers' });
     }
     const tsNum = Number(tsHeader);
@@ -6325,7 +6398,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     }
     const rawBody = typeof req.rawBody === 'string' ? req.rawBody : JSON.stringify(req.body || {});
     const expectedHex = crypto.createHmac('sha256', cfg.apiKey).update(`${tsHeader}.${rawBody}`).digest('hex');
-    const providedHex = sigHeader.replace(/^sha256=/i, '').trim().toLowerCase();
+    const providedHex = sigValue.replace(/^sha256=/i, '').trim().toLowerCase();
     if (
       providedHex.length !== expectedHex.length ||
       !/^[a-f0-9]+$/.test(providedHex) ||
@@ -6336,11 +6409,11 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
 
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const uid = String(body.user_id || body.data?.user_id || '').replace(/[^0-9]/g, '').slice(0, 24);
-    const taskId = Math.trunc(Number(body.task_id || body.data?.task_id || 0));
+    const taskId = String(body.task_id ?? body.data?.task_id ?? body.id ?? '').trim();
     const evName = String(body.event || body.type || 'task').trim().toLowerCase();
     const isNegative = /refund|cancel|abort|fail|reject|unsubscribe/.test(evName);
-    const isCompletedEv = !isNegative && (evName === 'task' || /complete|earned|done|success|sub/.test(evName));
-    if (uid && taskId > 0) {
+    const isCompletedEv = !isNegative && (evName === 'task' || evName === 'task.completed' || /complete|earned|done|success|sub/.test(evName));
+    if (uid && taskId) {
       if (isNegative) {
         mgramWebhookConfirmed.delete(`${uid}:${taskId}`);
         for (const s of mgramSessions.values()) {
@@ -6373,7 +6446,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
   });
   app.post('/api/ads/mgram/webhook', handleMgramWebhook);
 
-  app.post('/api/admin/ads/mgram/test', ctx.admin, async (_req, res) => {
+  app.post('/api/admin/ads/mgram/test', ctx.admin, async (req: any, res) => {
     const db = ctx.getDb();
     const cfg = getMgramSettings(ctx, db);
     if (!cfg.configured) {
@@ -6383,12 +6456,27 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     if (!botRes.ok) {
       return ctx.fail(res, `MGRAM API ответил с ошибкой: ${botRes.error}`);
     }
-    const botData = botRes.data?.data || {};
+    const botData = extractMgramPayload(botRes.data);
     const uname = botData.username ? `@${String(botData.username).replace(/^@/, '')}` : '';
+    const { tgIdNum, tgLang } = resolveFlyeroTgId(ctx, req);
+    let tasksDiagnostic = '';
+    if (tgIdNum && Number.isFinite(tgIdNum)) {
+      const tRes = await callMgramApi(cfg.apiKey, 'POST', '/tasks', {
+        user_id: Math.trunc(tgIdNum),
+        ...(tgLang ? { language_code: tgLang } : {}),
+      });
+      if (tRes.ok) {
+        const tp = extractMgramPayload(tRes.data);
+        const list = normalizeMgramTasks(tp.tasks);
+        tasksDiagnostic = ` · /tasks: ${list.length} зад. (skip=${Boolean(tp.skip)})`;
+      } else {
+        tasksDiagnostic = ` · /tasks ошибка: ${tRes.error}`;
+      }
+    }
     res.json({
       ok: 1,
       bot: botData,
-      message: `MGRAM API подключён${uname ? ` (${uname})` : ''}!`,
+      message: `MGRAM API подключён${uname ? ` (${uname})` : ''}${tasksDiagnostic}!`,
     });
   });
 
