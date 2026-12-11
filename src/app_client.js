@@ -25743,7 +25743,7 @@ ${(r.matchFormatInfo || r.subRules || r.varInfo || r.tieBreakerInfo) ? `<div cla
     <label style="margin-top:10px">Адрес сайта (для ссылок в Telegram)</label><input id="url" value="${e(s.siteUrl)}" placeholder="https://mysite.ru"></div>
     <div class="panel">
       <div class="row sp" style="flex-wrap:wrap;gap:8px;margin-bottom:6px">
-        <h3 style="margin:0">🎯 Flyer (обязательные подписки при входе · ${Number(s.flyeroTasksLimit || 1) === 1 ? '1 подписка' : `до ${Number(s.flyeroTasksLimit || 1)} подписок`} раз в ${Number.isFinite(Number(s.flyeroIntervalHours)) ? Number(s.flyeroIntervalHours) : 24} ч.)</h3>
+        <h3 style="margin:0">🎯 Flyer (обязательная подписка при входе · 1 подписка раз в ${Number.isFinite(Number(s.flyeroIntervalHours)) ? Number(s.flyeroIntervalHours) : 24} ч.)</h3>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           ${s.hasFlyeroApiKey
             ? `<span class="tag" style="background:#dcfce7;color:#166534;border-color:#86efac;font-weight:700">Ключ задан (${e(s.flyeroKeyMasked || '••••')})</span>`
@@ -25759,10 +25759,8 @@ ${(r.matchFormatInfo || r.subRules || r.varInfo || r.tieBreakerInfo) ? `<div cla
         </div>
         <div style="flex:1;min-width:170px">
           <label>Подписок Flyer за 24 часа</label>
-          <select id="s_flyero_limit">
-            <option value="1" ${Number(s.flyeroTasksLimit || 1) === 1 ? 'selected' : ''}>1 подписка (рекомендуется)</option>
-            <option value="2" ${Number(s.flyeroTasksLimit || 1) === 2 ? 'selected' : ''}>2 подписки</option>
-            <option value="3" ${Number(s.flyeroTasksLimit || 1) === 3 ? 'selected' : ''}>3 подписки</option>
+          <select id="s_flyero_limit" disabled>
+            <option value="1" selected>1 подписка (фиксировано)</option>
           </select>
         </div>
         <div style="flex:1;min-width:220px">

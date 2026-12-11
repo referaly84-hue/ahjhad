@@ -168,7 +168,7 @@ function ensureExtStyles() {
     }
     .sp-cards-grid{
       display:grid;
-      grid-template-columns:repeat(3,minmax(0,1fr));
+      grid-template-columns:minmax(0,1fr);
       gap:12px;
     }
     .coin-offer-btn{
@@ -2681,8 +2681,17 @@ export async function runMgramBlock(
 
     const doCheck = async (silentPending = false, rootEl?: HTMLElement) => {
       if (settled || inFlightCheck) return;
-      inFlightCheck = true;
       const box = (rootEl || document).querySelector('#mgram_status_box') as HTMLElement | null;
+      if (!openedOnce) {
+        if (!silentPending && box) {
+          box.style.background = '#fef3c7';
+          box.style.borderColor = '#fde68a';
+          box.style.color = '#92400e';
+          box.textContent = 'Сначала нажмите «Перейти →» и выполните задание, затем вернитесь и нажмите «Проверить выполнение».';
+        }
+        return;
+      }
+      inFlightCheck = true;
       const chkBtn = (rootEl || document).querySelector('#mgram_check_btn') as HTMLButtonElement | null;
       if (chkBtn && !silentPending) {
         chkBtn.disabled = true;
@@ -2691,6 +2700,7 @@ export async function runMgramBlock(
       try {
         const chk = await api('/ads/mgram/check', {
           sessionToken,
+          opened: openedOnce,
           tgInitData,
           tgUser,
         });
@@ -2954,14 +2964,13 @@ export async function ensureFlyeroStartupGate(opts?: { forceCheck?: boolean }): 
 
       const renderGate = () => {
         const intervalLbl = Number.isFinite(Number(res?.intervalHours)) ? Number(res.intervalHours) : 24;
-        const tasksLimitLbl = Number.isFinite(Number(res?.tasksLimit)) ? Math.max(1, Math.min(3, Math.round(Number(res.tasksLimit)))) : 1;
         const isSubMode = res?.mode === 'sub' || (!outsideTg && !tasks.length);
         root.innerHTML = `
-          <div class="flyero-gate-card" role="dialog" aria-modal="true" aria-label="Обязательная проверка спонсоров Flyer">
+          <div class="flyero-gate-card" role="dialog" aria-modal="true" aria-label="Обязательная проверка спонсора Flyer">
             <div class="flyero-gate-head">
               <h3>Проверка перед входом</h3>
               <div style="font-size:12.5px;color:#cde2d4;line-height:1.45">
-                Выполните ${tasksLimitLbl === 1 ? 'обязательную подписку спонсора <b>Flyer</b> (1 подписка)' : `обязательные подписки спонсоров <b>Flyer</b> (до ${tasksLimitLbl} подписок)`}, чтобы войти на сайт и продолжить игру.${intervalLbl > 0 ? ` Повторная проверка — раз в ${intervalLbl} ч.` : ''}
+                Выполните обязательную подписку спонсора <b>Flyer</b> (1 подписка), чтобы войти на сайт и продолжить игру.${intervalLbl > 0 ? ` Повторная проверка — раз в ${intervalLbl} ч.` : ''}
               </div>
             </div>
             <div class="flyero-gate-body">
@@ -3320,10 +3329,12 @@ export function renderClubSponsorsTab(cb: HTMLElement, c: any, reloadClub: () =>
   const nowSp = Date.now();
   const sponsorCards = sp.sponsors
     .map((s: any) => {
-      const done = s.views >= s.maxViews;
+      const isUnlimited = !!s.unlimited || Number(s.maxViews || 0) <= 0;
+      const done = !isUnlimited && s.views >= s.maxViews;
       const cdTarget = Number(s.nextAvailableAt || 0);
       const inCd = !done && cdTarget > nowSp;
       const btnDisabled = done || inCd;
+      const barPct = isUnlimited ? (s.views > 0 ? 100 : 0) : Math.min(100, Math.round((s.views / Math.max(1, s.maxViews)) * 100));
       return `
       <div class="panel" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;border-top:3px solid ${s.accentColor}">
         <div>
@@ -3336,27 +3347,29 @@ export function renderClubSponsorsTab(cb: HTMLElement, c: any, reloadClub: () =>
           </div>
           <div class="small" style="margin-bottom:10px;line-height:1.4">${e(s.description)}</div>
           <div class="small muted" style="margin-bottom:10px;font-variant-numeric:tabular-nums">
-            ${e(s.formatLabel)} · Одобрение 95/5 · Блок: <code>${e(s.blockId)}</code>
+            ${e(s.formatLabel)} · Одобрение 95/5 · Лимит: <b>безлимит</b> · Блок: <code>${e(s.blockId)}</code>
           </div>
         </div>
         <div>
           <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;margin-bottom:4px;font-variant-numeric:tabular-nums">
-            <span>Показы за сутки</span>
-            <span>${s.views} / ${s.maxViews} (одобрено: ${s.approvedCount}${s.declinedCount ? `, отказ: ${s.declinedCount}` : ''})</span>
+            <span>Показов Adsgram за сутки</span>
+            <span>${isUnlimited ? `${s.views} (безлимит)` : `${s.views} / ${s.maxViews}`} · одобрено: ${s.approvedCount}${s.declinedCount ? `, отказ: ${s.declinedCount}` : ''}${s.mgramViews ? ` · MGRAM: ${s.mgramViews}` : ''}</span>
           </div>
           <div style="height:7px;background:var(--soft);border-radius:99px;overflow:hidden;margin-bottom:12px">
-            <div style="height:100%;width:${Math.round((s.views / s.maxViews) * 100)}%;background:${s.accentColor}"></div>
+            <div style="height:100%;width:${barPct}%;background:${s.accentColor}"></div>
           </div>
-          <button class="btn" data-sp-ask="${e(s.id)}" data-sp-block="${e(s.blockKey)}" data-sp-name="${e(s.name)}" ${btnDisabled ? 'disabled' : ''} style="width:100%;min-height:44px;font-variant-numeric:tabular-nums;${btnDisabled ? 'opacity:0.6' : ''}">
-            ${done
-              ? `Лимит Adsgram ${s.maxViews}/${s.maxViews}`
-              : inCd
-                ? `<span data-sp-cd="${cdTarget}">Перерыв ${fmtShortCooldown(cdTarget - nowSp)}</span>`
-                : `Adsgram (${fmtEuro(s.rewardEur)})`}
-          </button>
-          <button type="button" class="btn mgram-btn" data-sp-mgram="${e(s.id)}" data-sp-block="${e(s.blockKey)}" data-sp-name="${e(s.name)}" data-mgram-btn="1" style="width:100%;min-height:40px;margin-top:6px;font-variant-numeric:tabular-nums">
-            ⚡ MGRAM (${fmtEuro(s.rewardEur)}) · безлимит
-          </button>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px">
+            <button class="btn" data-sp-ask="${e(s.id)}" data-sp-block="${e(s.blockKey)}" data-sp-name="${e(s.name)}" ${btnDisabled ? 'disabled' : ''} style="width:100%;min-height:44px;font-variant-numeric:tabular-nums;${btnDisabled ? 'opacity:0.6' : ''}">
+              ${done
+                ? `Лимит Adsgram ${s.maxViews}/${s.maxViews}`
+                : inCd
+                  ? `<span data-sp-cd="${cdTarget}">Перерыв ${fmtShortCooldown(cdTarget - nowSp)}</span>`
+                  : `Adsgram (+${fmtEuro(s.rewardEur)}) · безлимит`}
+            </button>
+            <button type="button" class="btn mgram-btn" data-sp-mgram="${e(s.id)}" data-sp-block="${e(s.blockKey)}" data-sp-name="${e(s.name)}" data-mgram-btn="1" style="width:100%;min-height:44px;font-variant-numeric:tabular-nums">
+              ⚡ MGRAM (+${fmtEuro(s.rewardEur)}) · безлимит
+            </button>
+          </div>
         </div>
       </div>`;
     })
@@ -3371,7 +3384,7 @@ export function renderClubSponsorsTab(cb: HTMLElement, c: any, reloadClub: () =>
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px">
         <div>
           <h2 style="margin:0 0 4px">Спонсорская программа клуба</h2>
-          <div class="small muted">Запросите финансирование у 3 спонсоров (одобрение 95/5). Комбо из 30 показов Adsgram (10 + 10 + 10) открывает бонус от РФС. Рядом доступна реклама <b>⚡ MGRAM</b> без лимитов (пауза 2 сек).</div>
+          <div class="small muted">Запросите финансирование у спонсора по <b>+${fmtEuro(sp.sponsors?.[0]?.rewardEur || 1000)}</b> без лимита показов (одобрение 95/5). ${sp.totalRequired} показов <b>Adsgram</b> открывают бонус от РФС. Отдельно доступна реклама <b>⚡ MGRAM</b> (пауза 2 сек, в статистику Adsgram и прогресс РФС не засчитывается).</div>
         </div>
         <div style="text-align:right;font-variant-numeric:tabular-nums">
           <div class="small muted">Общий сброс (24 часа)</div>
@@ -3381,14 +3394,14 @@ export function renderClubSponsorsTab(cb: HTMLElement, c: any, reloadClub: () =>
 
       <div style="background:var(--soft);border-radius:10px;padding:12px 14px;border:1px solid var(--line);margin-bottom:14px">
         <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:6px;font-variant-numeric:tabular-nums">
-          <span>Прогресс до бонуса РФС</span>
-          <span>${sp.totalViews} / ${sp.totalRequired} реклам · Заработано за сутки: ${fmtEuro(sp.earnedEurCycle + sp.rfsEarnedEur)}</span>
+          <span>Прогресс Adsgram до бонуса РФС</span>
+          <span>${sp.totalViews} / ${sp.totalRequired} реклам Adsgram · Заработано за сутки: ${fmtEuro(sp.earnedEurCycle + sp.rfsEarnedEur)}</span>
         </div>
         <div style="height:10px;background:#dce6de;border-radius:99px;overflow:hidden">
           <div style="height:100%;width:${pct}%;background:var(--green);transition:width 0.3s"></div>
         </div>
         <div class="small muted" style="margin-top:6px">
-          Важно: если не успеть посмотреть все ${sp.totalRequired} реклам за 24 часа с момента первого просмотра (даже если не хватило 1 рекламы), прогресс сбросится на 0/${sp.totalRequired}.
+          Важно: если не успеть посмотреть ${sp.totalRequired} реклам Adsgram за 24 часа с момента первого просмотра, прогресс до бонуса РФС сбросится на 0/${sp.totalRequired}. Реклама MGRAM в этот счётчик не идёт.
         </div>
       </div>
 
@@ -3435,10 +3448,10 @@ export function renderClubSponsorsTab(cb: HTMLElement, c: any, reloadClub: () =>
           <h3 style="margin:0 0 4px">Бонус от РФС — Премиум-финансирование</h3>
           <div class="small" style="line-height:1.45">
             ${sp.rfsUnlocked
-              ? `Все ${sp.totalRequired} реклам просмотрены! ${sp.rfsClaimed
+              ? `Все ${sp.totalRequired} реклам Adsgram просмотрены! ${sp.rfsClaimed
                   ? `Бонус активирован. Каждая дополнительная реклама в этом блоке приносит +€1 000 в бюджет клуба (просмотрено: ${sp.rfsExtraViews}/${sp.rfsMaxViews}, заработано: ${fmtEuro(sp.rfsEarnedEur)}).`
                   : 'Нажмите кнопку и посмотрите 1 бонусную рекламу РФС, чтобы получить +€1 000 и открыть режим выплат по €1 000 за каждый следующий показ до 24-часового сброса!'}`
-              : `Откроется после просмотра всех ${sp.totalRequired} реклам у 3 спонсоров (осталось ${Math.max(0, sp.totalRequired - sp.totalViews)}). После активации каждая дополнительная реклама приносит по €1 000 до конца 24-часового цикла.`}
+              : `Откроется после ${sp.totalRequired} просмотров рекламы Adsgram у спонсора (осталось ${Math.max(0, sp.totalRequired - sp.totalViews)}). После активации каждая дополнительная реклама приносит по €1 000 до конца 24-часового цикла.`}
           </div>
           <div class="small muted" style="margin-top:4px">Рекламный блок Adsgram: <code>${e(sp.rfsBlockId)}</code> · Перерыв между показами: 2 мин</div>
         </div>
@@ -5533,7 +5546,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
             <span class="adcab-badge ${taskRuleOk ? 'ok' : 'err'}">Task-блоков: ${uniqueTaskIds.length}/1</span>
           </div>
           <div class="adcab-hero-sub">
-            Полная аналитика по всем 14 рекламным блокам Adsgram, выплатам клубам в евро, начислению монет болельщикам, активным сессиям, S2S-подтверждениям и логам ошибок SDK.
+            Полная аналитика по всем ${(dash.blocksTable || []).length} рекламным блокам Adsgram, выплатам клубам в евро, начислению монет болельщикам, активным сессиям, S2S-подтверждениям и логам ошибок SDK.
           </div>
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -5583,7 +5596,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
       </div>
 
       <div class="adcab-subtabs">
-        <button type="button" data-adcab-tab="overview" class="${ADM_ADS_SUBTAB === 'overview' ? 'on' : ''}">📊 Обзор и блоки (14)</button>
+        <button type="button" data-adcab-tab="overview" class="${ADM_ADS_SUBTAB === 'overview' ? 'on' : ''}">📊 Обзор и блоки (${(dash.blocksTable || []).length})</button>
         <button type="button" data-adcab-tab="clubs" class="${ADM_ADS_SUBTAB === 'clubs' ? 'on' : ''}">🏢 Клубы и спонсоры (${(dash.clubsTable || []).length})</button>
         <button type="button" data-adcab-tab="wallets" class="${ADM_ADS_SUBTAB === 'wallets' ? 'on' : ''}">🪙 Игроки и монеты (${(dash.walletsTable || []).length})</button>
         <button type="button" data-adcab-tab="logs" class="${ADM_ADS_SUBTAB === 'logs' ? 'on' : ''}">📜 Журнал и S2S (${(dash.recentEvents || []).length})</button>
@@ -5672,7 +5685,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
             <div class="grid g2" style="margin-bottom:14px">
               <div class="panel" style="margin-bottom:0;border-top:3px solid ${fly.configured ? '#16a34a' : '#f59e0b'}">
                 <div class="row sp" style="gap:8px;margin-bottom:6px">
-                  <h3 style="margin:0">Flyer (при запуске · ${Number(fly.tasksLimit || 1) === 1 ? '1 подписка' : `до ${Number(fly.tasksLimit || 1)} подписок`} раз в ${Number.isFinite(Number(fly.intervalHours)) ? Number(fly.intervalHours) : 24}ч)</h3>
+                  <h3 style="margin:0">Flyer (при запуске · 1 подписка раз в ${Number.isFinite(Number(fly.intervalHours)) ? Number(fly.intervalHours) : 24}ч)</h3>
                   <span class="adcab-badge ${fly.configured ? 'ok' : 'warn'}">${fly.configured ? '✓ Ключ найден' : '✕ Ключ не задан'}</span>
                 </div>
                 <div class="small muted" style="line-height:1.45;margin-bottom:10px">
@@ -5693,16 +5706,18 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
 
               <div class="panel" style="margin-bottom:0;border-top:3px solid ${mg.configured ? '#6d28d9' : '#f59e0b'}">
                 <div class="row sp" style="gap:8px;margin-bottom:6px">
-                  <h3 style="margin:0">⚡ MGRAM (безлимит рядом с Adsgram · пауза 2с)</h3>
+                  <h3 style="margin:0">⚡ MGRAM (отдельно от Adsgram · пауза 2с)</h3>
                   <span class="adcab-badge ${mg.configured ? 'ok' : 'warn'}">${mg.configured ? '✓ Токен найден' : '✕ Токен не задан'}</span>
                 </div>
                 <div class="small muted" style="line-height:1.45;margin-bottom:10px">
-                  Токен читается из файла секретов (переменная <code>mgramApiKey</code>) рядом с <code>flyeroApiKey</code>.<br>
+                  Токен читается из файла секретов (переменная <code>mgramApiKey</code>). Просмотры MGRAM считаются отдельно и не идут в счёт Adsgram.<br>
                   Webhook URL для MGRAM: <code style="user-select:all;word-break:break-all">${e(mg.webhookUrl || '/api/ads/mgram/webhook')}</code>
                 </div>
-                <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;text-align:center;background:var(--soft);padding:8px;border-radius:8px;margin-bottom:10px;font-variant-numeric:tabular-nums">
-                  <div><div class="small muted">Показов MGRAM</div><b>${mg.shown || 0}</b></div>
-                  <div><div class="small muted">Выполнено MGRAM</div><b>${mg.completed || 0}</b></div>
+                <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;text-align:center;background:var(--soft);padding:8px;border-radius:8px;margin-bottom:10px;font-variant-numeric:tabular-nums">
+                  <div><div class="small muted">Показов</div><b>${mg.shown || 0}</b></div>
+                  <div><div class="small muted">Выполнено</div><b>${mg.completed || 0}</b></div>
+                  <div><div class="small muted">Выплачено</div><b>${fmtEuro(mg.eur || 0)}</b></div>
+                  <div><div class="small muted">Монеты</div><b>${mg.coins || 0}</b></div>
                 </div>
                 <div class="row" style="gap:8px;flex-wrap:wrap">
                   <button type="button" class="btn alt sm" id="adcab_test_mgram">▶ Проверить MGRAM API</button>
@@ -5734,7 +5749,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
         <div class="panel">
           <div class="row sp" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
             <div>
-              <h3 style="margin:0 0 2px">Все рекламные блоки приложения (14)</h3>
+              <h3 style="margin:0 0 2px">Все рекламные блоки приложения (${blocksTable.length})</h3>
               <div class="small muted">Нажмите «▶ Тест» внутри Telegram Mini App для проверки выдачи рекламы конкретного блока без начисления баланса.</div>
             </div>
           </div>
@@ -5767,7 +5782,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
                         <div class="small">${b.configured ? '<span style="color:#15803d">✓ Активен</span>' : '<span style="color:#b91c1c">✕ Заглушка</span>'}</div>
                       </td>
                       <td>${formatBadgeHtml(b.sdkType)}</td>
-                      <td class="l small">${e(b.rewardLabel)}<div class="muted">лимит: ${b.maxPerCycle}/цикл</div></td>
+                      <td class="l small">${e(b.rewardLabel)}<div class="muted">лимит: ${b.maxPerCycle > 0 ? `${b.maxPerCycle}/цикл` : 'безлимит'}</div></td>
                       <td><b>${b.completed}</b>${b.declinedCount ? `<div class="small muted">отказ: ${b.declinedCount}</div>` : ''}</td>
                       <td>
                         <div>${b.sessionStarted} / ${b.sessionCompleted}</div>
@@ -5807,9 +5822,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
               <thead>
                 <tr>
                   <th class="l">Клуб</th>
-                  <th>Газпром (€750)</th>
-                  <th>Т-Банк (€500)</th>
-                  <th>Аэрофлот (€250)</th>
+                  <th>Спонсор (€1 000)</th>
                   <th>РФС (€1000)</th>
                   <th>Товар.</th>
                   <th>За 24ч</th>
@@ -5821,6 +5834,8 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
                 ${clubs.map((c) => {
                   const cdTxt = c.activeCooldownMs > 0 ? `КД ${fmtShortCooldown(c.activeCooldownMs)}` : '';
                   const resetTxt = c.cycleActive && c.remainingMs > 0 ? `Сброс ${fmtCountdown(c.remainingMs)}` : 'Цикл свободен';
+                  const spViews = Number(c.sponsorViews ?? c.gazpromViews ?? 0);
+                  const spDeclined = Number(c.sponsorDeclined ?? c.gazpromDeclined ?? 0);
                   return `
                     <tr>
                       <td class="l">
@@ -5832,9 +5847,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
                           </div>
                         </div>
                       </td>
-                      <td><b>${c.gazpromViews}/10</b>${c.gazpromDeclined ? `<div class="small muted">отк:${c.gazpromDeclined}</div>` : ''}</td>
-                      <td><b>${c.tbankViews}/10</b>${c.tbankDeclined ? `<div class="small muted">отк:${c.tbankDeclined}</div>` : ''}</td>
-                      <td><b>${c.aeroflotViews}/10</b>${c.aeroflotDeclined ? `<div class="small muted">отк:${c.aeroflotDeclined}</div>` : ''}</td>
+                      <td><b>${spViews} (безл.)</b>${spDeclined ? `<div class="small muted">отк:${spDeclined}</div>` : ''}</td>
                       <td>
                         <div><b>${c.totalViewsCycle}/30</b></div>
                         <div class="small">${c.rfsClaimed ? `<span style="color:#15803d;font-weight:700">Бонус (${c.rfsExtraViews}/30)</span>` : c.rfsUnlocked ? '<span style="color:#0284c7">Открыт</span>' : '<span class="muted">закрыт</span>'}</div>
@@ -5847,7 +5860,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
                         ${cdTxt ? `<div style="color:#b45309;font-weight:600">${cdTxt}</div>` : `<div class="muted">Посл.: ${fmtRelTime(c.lastAdAt)}</div>`}
                       </td>
                     </tr>`;
-                }).join('') || '<tr><td colspan="9" class="empty">Клубы не найдены</td></tr>'}
+                }).join('') || '<tr><td colspan="7" class="empty">Клубы не найдены</td></tr>'}
               </tbody>
             </table>
           </div>
@@ -6070,7 +6083,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
           </div>
 
           <div style="margin-top:12px;padding:12px 14px;background:var(--soft);border:1px solid var(--line);border-radius:10px">
-            <div style="font-weight:700;font-size:13.5px;margin-bottom:6px">Flyer (${Number(cfg.flyero?.tasksLimit || 1) === 1 ? '1 подписка' : `до ${Number(cfg.flyero?.tasksLimit || 1)} подписок`} раз в ${Number.isFinite(Number(cfg.flyero?.intervalHours)) ? Number(cfg.flyero.intervalHours) : 24}ч), MGRAM (безлимит 2с) и Linkni</div>
+            <div style="font-weight:700;font-size:13.5px;margin-bottom:6px">Flyer (1 подписка раз в ${Number.isFinite(Number(cfg.flyero?.intervalHours)) ? Number(cfg.flyero.intervalHours) : 24}ч), MGRAM (безлимит 2с) и Linkni</div>
             <div class="grid g2" style="margin-bottom:10px">
               <label class="small" style="display:block">
                 <span>Linkni <code>sell_code</code> или ссылка <code>t.me/linknibot/app?startapp=x_...</code></span>
@@ -6083,10 +6096,8 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
                 </label>
                 <label class="small" style="display:block">
                   <span>Подписок за 24ч</span>
-                  <select id="adcab_flyero_limit" style="width:100%;margin-top:4px">
-                    <option value="1" ${Number(cfg.flyero?.tasksLimit || 1) === 1 ? 'selected' : ''}>1 подписка (реком.)</option>
-                    <option value="2" ${Number(cfg.flyero?.tasksLimit || 1) === 2 ? 'selected' : ''}>2 подписки</option>
-                    <option value="3" ${Number(cfg.flyero?.tasksLimit || 1) === 3 ? 'selected' : ''}>3 подписки</option>
+                  <select id="adcab_flyero_limit" disabled style="width:100%;margin-top:4px">
+                    <option value="1" selected>1 подписка (фикс.)</option>
                   </select>
                 </label>
               </div>

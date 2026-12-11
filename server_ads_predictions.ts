@@ -16,33 +16,13 @@ export interface AdsgramBlockDef {
 export const ADSGRAM_BLOCKS: AdsgramBlockDef[] = [
   {
     key: 'sponsor_long',
-    label: 'Спонсор 1 (Газпром Нефть) — Длинная реклама (30с, €750)',
+    label: 'Спонсор клуба (Газпром Нефть) — Безлимит (€1 000)',
     category: 'sponsors',
     format: 'long',
     durationSec: 30,
     requiresClick: false,
     defaultBlockId: '62768',
-    maxPerCycle: 10,
-  },
-  {
-    key: 'sponsor_short',
-    label: 'Спонсор 2 (Т-Банк) — Короткая реклама (5с, €500)',
-    category: 'sponsors',
-    format: 'short',
-    durationSec: 5,
-    requiresClick: false,
-    defaultBlockId: 'int-62781',
-    maxPerCycle: 10,
-  },
-  {
-    key: 'sponsor_banner',
-    label: 'Спонсор 3 (Аэрофлот) — Баннерная реклама (€250)',
-    category: 'sponsors',
-    format: 'banner',
-    durationSec: 5,
-    requiresClick: false,
-    defaultBlockId: 'task-62778',
-    maxPerCycle: 10,
+    maxPerCycle: 0,
   },
   {
     key: 'rfs_bonus',
@@ -271,10 +251,11 @@ export interface SponsorConfig {
   name: string;
   tagline: string;
   description: string;
-  blockKey: 'sponsor_long' | 'sponsor_short' | 'sponsor_banner';
+  blockKey: 'sponsor_long';
   formatLabel: string;
   rewardEur: number;
   maxViews: number;
+  unlimited?: boolean;
   approvalRate: number;
   accentColor: string;
 }
@@ -283,38 +264,15 @@ export const SPONSORS: SponsorConfig[] = [
   {
     id: 'gazprom_neft',
     name: 'Газпром Нефть',
-    tagline: 'Генеральный энергетический партнёр',
-    description: 'Крупный спонсорский транш за просмотр длинной рекламы. Высокая выплата при одобрении заявки.',
+    tagline: 'Генеральный спонсор клуба',
+    description: 'Безлимитная спонсорская поддержка клуба: +€1 000 в бюджет за каждый одобренный просмотр (одобрение 95/5).',
     blockKey: 'sponsor_long',
-    formatLabel: 'Длинная реклама (30с)',
-    rewardEur: 750,
-    maxViews: 10,
+    formatLabel: 'Реклама спонсора · безлимит',
+    rewardEur: 1000,
+    maxViews: 0,
+    unlimited: true,
     approvalRate: 0.95,
     accentColor: '#0284c7',
-  },
-  {
-    id: 'tbank',
-    name: 'Т-Банк',
-    tagline: 'Официальный финансовый партнёр',
-    description: 'Быстрое финансирование клуба за короткую 5-секундную рекламу. Оптимально по времени.',
-    blockKey: 'sponsor_short',
-    formatLabel: 'Короткая реклама (5с)',
-    rewardEur: 500,
-    maxViews: 10,
-    approvalRate: 0.95,
-    accentColor: '#ca8a04',
-  },
-  {
-    id: 'aeroflot',
-    name: 'Аэрофлот',
-    tagline: 'Официальный авиаперевозчик лиги',
-    description: 'Базовая спонсорская поддержка за просмотр рекламного баннера перед выездными матчами.',
-    blockKey: 'sponsor_banner',
-    formatLabel: 'Баннерная реклама',
-    rewardEur: 250,
-    maxViews: 10,
-    approvalRate: 0.95,
-    accentColor: '#1d4ed8',
   },
 ];
 
@@ -2110,7 +2068,19 @@ function getMemBlockCounter(blockKey: string) {
 function ensureDbAdStat(db: any, blockKey: string) {
   db.adStats ||= {};
   if (!db.adStats[blockKey] || typeof db.adStats[blockKey] !== 'object') {
-    db.adStats[blockKey] = { completed: 0, approved: 0, declined: 0, eur: 0, coins: 0, lastAt: 0 };
+    db.adStats[blockKey] = {
+      completed: 0,
+      approved: 0,
+      declined: 0,
+      eur: 0,
+      coins: 0,
+      mgramCompleted: 0,
+      mgramApproved: 0,
+      mgramDeclined: 0,
+      mgramEur: 0,
+      mgramCoins: 0,
+      lastAt: 0,
+    };
   }
   return db.adStats[blockKey];
 }
@@ -2664,7 +2634,10 @@ export function buildSponsorSummary(ctx: AdServerContext, teamId: string) {
   const st = ensureSponsorState(db, teamId);
   const blocks = getAdsgramBlocks(db);
   const now = Date.now();
-  const rawTotalViews = SPONSORS.reduce((acc, s) => acc + Math.min(s.maxViews, Number(st.views[s.id] || 0)), 0);
+  const rawTotalViews =
+    SPONSORS.reduce((acc, s) => acc + Number(st.views[s.id] || 0), 0) +
+    Number(st.views.tbank || 0) +
+    Number(st.views.aeroflot || 0);
   const totalViews = Math.min(RFS_REQUIRED_VIEWS, rawTotalViews);
   const totalRequired = RFS_REQUIRED_VIEWS;
   const resetAt = st.cycleStartedAt > 0 ? st.cycleStartedAt + CYCLE_MS : null;
@@ -2704,15 +2677,18 @@ export function buildSponsorSummary(ctx: AdServerContext, teamId: string) {
       const cdLeft = getCooldownLeftMs(st.lastAdAt[s.id]);
       const def = ADSGRAM_BLOCKS.find((b) => b.key === s.blockKey);
       const blkId = blocks[s.blockKey];
+      const spViews = Number(st.views[s.id] || 0);
+      const isUnlimited = !!s.unlimited || s.maxViews <= 0;
       return {
         ...s,
+        unlimited: isUnlimited,
         blockId: blkId,
         blockConfigured: isConfiguredAdsgramBlockId(def, blkId),
-        views: Math.min(s.maxViews, Number(st.views[s.id] || 0)),
+        views: isUnlimited ? spViews : Math.min(s.maxViews, spViews),
         mgramViews: Number(st.mgramViews?.[s.id] || 0),
         approvedCount: Number(st.approved[s.id] || 0),
         declinedCount: Number(st.declined[s.id] || 0),
-        remaining: Math.max(0, s.maxViews - Number(st.views[s.id] || 0)),
+        remaining: isUnlimited ? null : Math.max(0, s.maxViews - spViews),
         cooldownRemainingMs: cdLeft,
         nextAvailableAt: cdLeft > 0 ? now + cdLeft : null,
       };
@@ -3191,7 +3167,9 @@ function recordNationalAdUsage(ctx: AdServerContext, actorKey: string, blockKey:
   }
 
   const dbStat = ensureDbAdStat(db, bk);
-  dbStat.completed = Number(dbStat.completed || 0) + 1;
+  if (!isMgram) {
+    dbStat.completed = Number(dbStat.completed || 0) + 1;
+  }
   dbStat.lastAt = now;
 
   const blocks = getAdsgramBlocks(db);
@@ -4293,8 +4271,9 @@ function executeSponsorCredit(
   const st = ensureSponsorState(db, teamId);
   const currentViews = Number(st.views[sp.id] || 0);
   const isMgram = !!opts?.isMgram;
+  const isUnlimited = !!sp.unlimited || sp.maxViews <= 0;
   if (!isMgram) {
-    if (currentViews >= sp.maxViews) {
+    if (!isUnlimited && currentViews >= sp.maxViews) {
       return {
         ok: false,
         error: `Лимит показов у спонсора «${sp.name}» исчерпан (${sp.maxViews}/${sp.maxViews}) в этом 24-часовом цикле.`,
@@ -4314,7 +4293,6 @@ function executeSponsorCredit(
     st.views[sp.id] = currentViews + 1;
     st.lastAdAt[sp.id] = now;
   } else {
-    if (currentViews < sp.maxViews) st.views[sp.id] = currentViews + 1;
     st.mgramViews ||= {};
     st.mgramViews[sp.id] = Number(st.mgramViews[sp.id] || 0) + 1;
   }
@@ -4335,6 +4313,7 @@ function executeSponsorCredit(
         teamId: t.id,
         amount: sp.rewardEur,
         type: 'sponsor_ad',
+        ...(isMgram ? { isMgram: true } : {}),
         typeLabel: `Спонсор: ${sp.name}${isMgram ? ' (MGRAM)' : ''}`,
         description: `${sp.name} (${isMgram ? 'MGRAM' : sp.formatLabel}): +€${sp.rewardEur.toLocaleString('ru-RU')}`,
         date: nowIso,
@@ -4355,11 +4334,23 @@ function executeSponsorCredit(
   st.history = st.history.slice(0, 30);
 
   const dbStat = ensureDbAdStat(db, sp.blockKey);
-  if (approved) {
-    dbStat.approved = Number(dbStat.approved || 0) + 1;
-    dbStat.eur = Number(dbStat.eur || 0) + sp.rewardEur;
+  if (isMgram) {
+    const mgGlobal = ensureDbAdStat(db, 'mgram_global');
+    if (approved) {
+      dbStat.mgramApproved = Number(dbStat.mgramApproved || 0) + 1;
+      dbStat.mgramEur = Number(dbStat.mgramEur || 0) + sp.rewardEur;
+      mgGlobal.eur = Number(mgGlobal.eur || 0) + sp.rewardEur;
+    } else {
+      dbStat.mgramDeclined = Number(dbStat.mgramDeclined || 0) + 1;
+    }
+    mgGlobal.lastAt = now;
   } else {
-    dbStat.declined = Number(dbStat.declined || 0) + 1;
+    if (approved) {
+      dbStat.approved = Number(dbStat.approved || 0) + 1;
+      dbStat.eur = Number(dbStat.eur || 0) + sp.rewardEur;
+    } else {
+      dbStat.declined = Number(dbStat.declined || 0) + 1;
+    }
   }
   dbStat.lastAt = now;
 
@@ -4371,7 +4362,7 @@ function executeSponsorCredit(
     actorKey: `club:${teamId}`,
     detail: approved
       ? `Спонсор «${sp.name}»${isMgram ? ' (MGRAM)' : ''} одобрил выплату +€${sp.rewardEur.toLocaleString('ru-RU')}`
-      : `Спонсор «${sp.name}»${isMgram ? ' (MGRAM)' : ''} отклонил выплату (шанс 5%), показ засчитан`,
+      : `Спонсор «${sp.name}»${isMgram ? ' (MGRAM)' : ''} отклонил выплату (шанс 5%)${isMgram ? '' : ', показ засчитан в Adsgram'}`,
     eur: approved ? sp.rewardEur : 0,
   });
 
@@ -4384,7 +4375,9 @@ function executeSponsorCredit(
     newBudget: t?.budget || 0,
     message: approved
       ? `Спонсор «${sp.name}» одобрил заявку! Начислено +€${sp.rewardEur.toLocaleString('ru-RU')}.`
-      : `Спонсор «${sp.name}» отклонил запрос на финансирование (шанс отказа 5%), но просмотр засчитан в прогресс к бонусу РФС!`,
+      : isMgram
+        ? `Спонсор «${sp.name}» отклонил запрос на финансирование (шанс отказа 5%).`
+        : `Спонсор «${sp.name}» отклонил запрос на финансирование (шанс отказа 5%), но просмотр Adsgram засчитан в прогресс к бонусу РФС!`,
     summary,
   };
 }
@@ -4432,7 +4425,14 @@ function executeCoinsCredit(
   wallet.totalEarnedCoins = roundCoins(Number(wallet.totalEarnedCoins || 0) + reward);
 
   const dbStat = ensureDbAdStat(db, blockKey);
-  dbStat.coins = Number(dbStat.coins || 0) + reward;
+  if (isMgram) {
+    dbStat.mgramCoins = Number(dbStat.mgramCoins || 0) + reward;
+    const mgGlobal = ensureDbAdStat(db, 'mgram_global');
+    mgGlobal.coins = Number(mgGlobal.coins || 0) + reward;
+    mgGlobal.lastAt = now;
+  } else {
+    dbStat.coins = Number(dbStat.coins || 0) + reward;
+  }
   dbStat.lastAt = now;
 
   const blocks = getAdsgramBlocks(db);
@@ -4617,11 +4617,11 @@ function getFlyeroSettings(ctx: AdServerContext, db: any) {
     }
     s.flyeroIntervalMigrated24 = true;
   }
+  s.flyeroTasksLimit = 1;
   const enabled = s.flyeroEnabled !== false;
   const intervalHoursRaw = Number(s.flyeroIntervalHours ?? DEFAULT_FLYERO_INTERVAL_HOURS);
   const intervalHours = Number.isFinite(intervalHoursRaw) ? Math.max(0, Math.min(168, intervalHoursRaw)) : DEFAULT_FLYERO_INTERVAL_HOURS;
-  const tasksLimitRaw = Number(s.flyeroTasksLimit ?? DEFAULT_FLYERO_TASKS_LIMIT);
-  const tasksLimit = Number.isFinite(tasksLimitRaw) ? Math.max(1, Math.min(3, Math.round(tasksLimitRaw))) : DEFAULT_FLYERO_TASKS_LIMIT;
+  const tasksLimit = DEFAULT_FLYERO_TASKS_LIMIT;
   const requireOutsideTg = !!s.requireFlyeroOutsideTg;
   const keyMasked = !apiKey ? '' : (apiKey.length <= 8 ? '••••' : `${apiKey.slice(0, 3)}••••${apiKey.slice(-4)}`);
   return { apiKey, configured: !!apiKey, keyMasked, enabled, intervalHours, tasksLimit, requireOutsideTg };
@@ -5179,7 +5179,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     const apiRes = await callFlyeroApi(cfg.apiKey, 'get_tasks', {
       user_id: tgIdNum,
       ...(tgLang ? { language_code: tgLang } : {}),
-      limit: cfg.tasksLimit,
+      limit: 1,
     });
 
     if (!apiRes.ok) {
@@ -5203,13 +5203,16 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         passed: true,
         apiUnavailable: true,
         intervalHours: cfg.intervalHours,
-        tasksLimit: cfg.tasksLimit,
+        tasksLimit: 1,
         tasks: [],
       });
     }
 
-    const tasks = normalizeFlyeroTasks(apiRes.data?.result).slice(0, cfg.tasksLimit);
-    const incomplete = tasks.filter((t) => !t.completed && t.links.length > 0).slice(0, cfg.tasksLimit);
+    const allTasks = normalizeFlyeroTasks(apiRes.data?.result);
+    const incomplete = allTasks
+      .filter((t) => !t.completed && t.links.length > 0)
+      .slice(0, 1)
+      .map((t) => ({ ...t, links: t.links.slice(0, 1) }));
     if (!incomplete.length) {
       const expiresAt = grantFlyeroPass(db, passKey, tgIdStr, cfg.intervalHours, now);
       dbStat.lastAt = now;
@@ -5222,7 +5225,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         passed: true,
         expiresAt,
         intervalHours: cfg.intervalHours,
-        tasksLimit: cfg.tasksLimit,
+        tasksLimit: 1,
         tasks: [],
       });
     }
@@ -5257,7 +5260,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       passed: false,
       mode: 'tasks',
       intervalHours: cfg.intervalHours,
-      tasksLimit: cfg.tasksLimit,
+      tasksLimit: 1,
       sessionToken,
       tasks: incomplete.map((t) => ({
         signature: t.signature,
@@ -5367,36 +5370,66 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       });
     }
 
-    // Check individual task signatures via Flyer check_task ({ key, signature })
+    // Check ONLY the assigned task signature(s) (strictly 1 subscription, never chain new tasks!)
+    const targetSigs = sess.signatures.slice(0, 1);
+    const checkCompletedVals = new Set(['complete', 'completed', 'done', 'subscribed', 'success', 'ok', 'true']);
+    let allCheckPassed = targetSigs.length > 0;
     let anyExplicitIncomplete = false;
-    for (const sig of sess.signatures) {
+    for (const sig of targetSigs) {
       const ck = await callFlyeroApi(cfg.apiKey, 'check_task', { signature: sig });
       const ckVal = String(ck.data?.result ?? ck.data?.status ?? '').trim().toLowerCase();
-      if (ckVal && !['complete', 'completed', 'done', 'subscribed', 'success', 'ok', 'true'].includes(ckVal)) {
+      if (ck.ok && checkCompletedVals.has(ckVal)) {
+        continue;
+      }
+      allCheckPassed = false;
+      if (ckVal && !checkCompletedVals.has(ckVal)) {
         anyExplicitIncomplete = true;
       }
     }
-    // Re-fetch active tasks from Flyer to verify completion
-    const tasksRes = await callFlyeroApi(cfg.apiKey, 'get_tasks', {
-      user_id: tgIdNum,
-      ...(resolved.tgLang ? { language_code: resolved.tgLang } : {}),
-      limit: cfg.tasksLimit,
-    });
 
-    if (!tasksRes.ok) {
-      dbStat.errors = Number(dbStat.errors || 0) + 1;
-      if (anyExplicitIncomplete) {
-        return res.json({
-          ok: 1,
-          passed: false,
-          tasks: [],
-          message: 'Не удалось подтвердить выполнение всех заданий. Повторите проверку через пару секунд.',
-        });
+    let remaining: FlyeroTaskNormalized[] = [];
+    if (!allCheckPassed) {
+      const tasksRes = await callFlyeroApi(cfg.apiKey, 'get_tasks', {
+        user_id: tgIdNum,
+        ...(resolved.tgLang ? { language_code: resolved.tgLang } : {}),
+        limit: 5,
+      });
+
+      if (!tasksRes.ok) {
+        dbStat.errors = Number(dbStat.errors || 0) + 1;
+        if (anyExplicitIncomplete) {
+          return res.json({
+            ok: 1,
+            passed: false,
+            tasks: [],
+            message: 'Не удалось подтвердить выполнение задания. Повторите проверку через пару секунд.',
+          });
+        }
+        return res.json({ ok: 1, passed: true, apiUnavailable: true, intervalHours: cfg.intervalHours, tasksLimit: 1, tasks: [] });
       }
-      return res.json({ ok: 1, passed: true, apiUnavailable: true, intervalHours: cfg.intervalHours, tasksLimit: cfg.tasksLimit, tasks: [] });
+
+      const assignedSet = new Set(targetSigs);
+      const refreshedAll = normalizeFlyeroTasks(tasksRes.data?.result);
+      remaining = refreshedAll
+        .filter((t) => assignedSet.has(t.signature) && !t.completed && t.links.length > 0)
+        .slice(0, 1)
+        .map((t) => ({ ...t, links: t.links.slice(0, 1) }));
+      // If check_task explicitly flagged incomplete but get_tasks omitted it, honor check_task unless completed in refreshedAll
+      if (!remaining.length && anyExplicitIncomplete) {
+        const doneInList = refreshedAll.some((t) => assignedSet.has(t.signature) && t.completed);
+        if (!doneInList) {
+          return res.json({
+            ok: 1,
+            passed: false,
+            intervalHours: cfg.intervalHours,
+            tasksLimit: 1,
+            tasks: [],
+            message: 'Подписка ещё не подтверждена. Выполните задание и нажмите «Проверить» снова.',
+          });
+        }
+      }
     }
 
-    const remaining = normalizeFlyeroTasks(tasksRes.data?.result).slice(0, cfg.tasksLimit).filter((t) => !t.completed && t.links.length > 0).slice(0, cfg.tasksLimit);
     db.flyeroPasses ||= {};
 
     if (!remaining.length) {
@@ -5410,7 +5443,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         blockId: 'flyero',
         actorKey: actor.actorKey,
         tgId: tgIdStr,
-        detail: `Пользователь прошёл обязательную проверку Flyer при запуске (перерыв ${cfg.intervalHours} ч.)`,
+        detail: `Пользователь прошёл обязательную 1 подписку Flyer при запуске (перерыв ${cfg.intervalHours} ч.)`,
       });
       ctx.save();
       return res.json({
@@ -5419,9 +5452,9 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         passedAt: now,
         expiresAt,
         intervalHours: cfg.intervalHours,
-        tasksLimit: cfg.tasksLimit,
+        tasksLimit: 1,
         tasks: [],
-        message: 'Задания Flyer выполнены! Добро пожаловать на сайт.',
+        message: 'Подписка Flyer выполнена! Добро пожаловать на сайт.',
       });
     }
 
@@ -5430,7 +5463,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       ok: 1,
       passed: false,
       intervalHours: cfg.intervalHours,
-      tasksLimit: cfg.tasksLimit,
+      tasksLimit: 1,
       tasks: remaining.map((t) => ({
         signature: t.signature,
         title: t.title,
@@ -5438,7 +5471,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         links: t.links,
         photo: t.photo,
       })),
-      message: 'Остались невыполненные задания спонсоров. Перейдите по ссылкам, выполните их и нажмите «Проверить».',
+      message: 'Задание спонсора ещё не выполнено. Перейдите по ссылке, подпишитесь и нажмите «Проверить».',
     });
   });
 
@@ -5466,9 +5499,9 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       const tRes = await callFlyeroApi(cfg.apiKey, 'get_tasks', {
         user_id: tgIdNum,
         ...(tgLang ? { language_code: tgLang } : {}),
-        limit: cfg.tasksLimit,
+        limit: 1,
       });
-      if (tRes.ok) tasksCount = normalizeFlyeroTasks(tRes.data?.result).slice(0, cfg.tasksLimit).length;
+      if (tRes.ok) tasksCount = normalizeFlyeroTasks(tRes.data?.result).slice(0, 1).length;
     }
     const details = [
       botType ? `тип: ${botType}` : '',
@@ -5477,6 +5510,9 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       `статус: ${botStatus ? 'активен' : 'выключен'}`,
       botUsername ? `@${botUsername}` : '',
     ].filter(Boolean).join(', ');
+    const subWarning = botType === 'sub'
+      ? ' ⚠️ Внимание: ключ типа "sub" показывает все каналы из настроек кабинета Flyer сразу. Чтобы строго показывалась 1 подписка, установите 1 спонсора в кабинете Flyer или переключите ресурс на тип "tasks" (задания).'
+      : '';
     res.json({
       ok: 1,
       host: meRes.host,
@@ -5486,7 +5522,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       keyNumber,
       webhook: webhookUrl,
       tasksCount,
-      message: `Flyer API подключён (${details || 'OK'})!`,
+      message: `Flyer API подключён (${details || 'OK'})!${subWarning}`,
     });
   });
 
@@ -5910,9 +5946,11 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     createdAt: number;
     completed: boolean;
     proofToken?: string;
+    webhookConfirmedIds: Set<number>;
   }
   const mgramSessions = new Map<string, PendingMgramSession>();
   const mgramCooldowns = new Map<string, number>();
+  const mgramWebhookConfirmed = new Map<string, number>();
 
   const pruneMgramSessions = () => {
     const now = Date.now();
@@ -5921,6 +5959,9 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     }
     for (const [k, ts] of mgramCooldowns.entries()) {
       if (now - ts > 60 * 1000) mgramCooldowns.delete(k);
+    }
+    for (const [k, ts] of mgramWebhookConfirmed.entries()) {
+      if (now - ts > 20 * 60 * 1000) mgramWebhookConfirmed.delete(k);
     }
   };
 
@@ -6013,6 +6054,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       consumed: false,
     });
     mgramCooldowns.set(actorKey, now);
+    // Track MGRAM stats strictly in mgram fields — never increment Adsgram completed counters
     const dbStat = ensureDbAdStat(db, blockKey);
     dbStat.mgramCompleted = Number(dbStat.mgramCompleted || 0) + 1;
     dbStat.lastAt = now;
@@ -6079,33 +6121,20 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     }
 
     const payload = apiRes.data?.data || {};
-    const statusStr = String(payload.status || '').trim().toLowerCase();
-    const reasonStr = String(payload.reason || '').trim().toLowerCase();
     const tasks = normalizeMgramTasks(payload.tasks);
-    const incomplete = tasks.filter((t) => !t.completed && t.link);
+    const incomplete = tasks.filter((t) => !t.completed && t.link).slice(0, 1);
 
-    if (payload.skip === true || statusStr === 'completed' || (incomplete.length === 0 && (reasonStr === 'all_done' || tasks.length > 0))) {
-      const adProof = issueMgramProofToken(db, blockKey, actor.actorKey, tgIdStr, now);
+    // Never issue a free adProof on /start (even if MGRAM returns skip: true or all_done)
+    if (!incomplete.length) {
       pushAdEvent(ctx, {
-        type: 'complete',
+        type: 'cancel',
         blockKey,
         blockId: 'mgram',
         actorKey: actor.actorKey,
         tgId: tgIdStr,
-        detail: `MGRAM пропустил/подтвердил сразу (${statusStr || 'skip'}) — выдано подтверждение`,
+        detail: `MGRAM /tasks не выдал доступных заданий (${String(payload.reason || payload.status || (payload.skip ? 'skip' : 'empty'))}) — без начисления`,
       });
-      return res.json({
-        ok: 1,
-        completed: true,
-        skip: true,
-        adProof,
-        cooldownMs: MGRAM_COOLDOWN_MS,
-        tasks: [],
-      });
-    }
-
-    if (!incomplete.length) {
-      return ctx.fail(res, 'В MGRAM сейчас нет доступных офферов для вашего аккаунта — попробуйте чуть позже или используйте Adsgram.');
+      return ctx.fail(res, 'В MGRAM сейчас нет доступных рекламных заданий для вашего аккаунта — попробуйте чуть позже или используйте Adsgram.');
     }
 
     const sessionToken = 'mgs_' + crypto.randomBytes(14).toString('hex');
@@ -6117,6 +6146,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       taskIds: incomplete.map((t) => t.id),
       createdAt: now,
       completed: false,
+      webhookConfirmedIds: new Set<number>(),
     });
     const mgStat = ensureDbAdStat(db, 'mgram_global');
     mgStat.shown = Number(mgStat.shown || 0) + 1;
@@ -6127,7 +6157,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       blockId: 'mgram',
       actorKey: actor.actorKey,
       tgId: tgIdStr,
-      detail: `Показаны задания MGRAM (${incomplete.length} шт.)`,
+      detail: `Показано задание MGRAM (#${incomplete.map((t) => t.id).join(', ')})`,
     });
 
     return res.json({
@@ -6155,7 +6185,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     }
     const token = String(req.body?.sessionToken || '').trim();
     const sess = token ? mgramSessions.get(token) : undefined;
-    if (!sess) {
+    if (!sess || !sess.taskIds.length) {
       return ctx.fail(res, 'Сессия MGRAM не найдена или истекла. Запустите задание заново.');
     }
     const actor = resolveActor(req);
@@ -6176,30 +6206,68 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       return ctx.fail(res, 'Подтверждение этой сессии MGRAM уже использовано.');
     }
 
-    const now = Date.now();
-    const apiRes = await callMgramApi(cfg.apiKey, 'POST', '/tasks/check', {
-      user_id: Math.trunc(Number(sess.tgId)),
-      ...(sess.taskIds.length ? { task_ids: sess.taskIds } : {}),
-      ...(tgLang ? { language_code: tgLang } : {}),
-    });
-
-    if (!apiRes.ok) {
-      return ctx.fail(res, `Ошибка проверки MGRAM: ${apiRes.error}`);
+    if (req.body?.opened !== true) {
+      return res.json({
+        ok: 1,
+        completed: false,
+        cooldownMs: MGRAM_COOLDOWN_MS,
+        message: 'Сначала нажмите «Перейти →», выполните задание в открывшемся окне и затем нажмите «Проверить выполнение».',
+      });
     }
 
-    const payload = apiRes.data?.data || {};
-    const statusStr = String(payload.status || '').trim().toLowerCase();
-    const tasks = normalizeMgramTasks(payload.tasks);
-    const incomplete = tasks.filter((t) => !t.completed && t.link);
-    const allTargetEarned =
-      sess.taskIds.length > 0 &&
-      tasks.length > 0 &&
-      sess.taskIds.every((id) => {
-        const found = tasks.find((t) => t.id === id);
-        return !found || found.completed;
+    const now = Date.now();
+    // Check signed MGRAM webhook confirmations first
+    const allConfirmedByWebhook = sess.taskIds.every(
+      (id) => sess.webhookConfirmedIds.has(id) || mgramWebhookConfirmed.has(`${sess.tgId}:${id}`)
+    );
+
+    let verifiedCompleted = allConfirmedByWebhook;
+    let incomplete: ReturnType<typeof normalizeMgramTasks> = [];
+
+    if (!verifiedCompleted) {
+      const apiRes = await callMgramApi(cfg.apiKey, 'POST', '/tasks/check', {
+        user_id: Math.trunc(Number(sess.tgId)),
+        task_ids: sess.taskIds,
+        ...(tgLang ? { language_code: tgLang } : {}),
       });
 
-    if (payload.skip === true || statusStr === 'completed' || (incomplete.length === 0 && (allTargetEarned || tasks.length === 0))) {
+      if (!apiRes.ok) {
+        return ctx.fail(res, `Ошибка проверки MGRAM: ${apiRes.error}`);
+      }
+
+      const payload = apiRes.data?.data || {};
+      const tasks = normalizeMgramTasks(payload.tasks);
+      incomplete = tasks.filter((t) => !t.completed && t.link);
+
+      // Strict check: skip:true or empty tasks NEVER auto-credits; every target taskId must be explicitly marked completed/earned
+      if (payload.skip !== true) {
+        const taskMap = new Map<number, (typeof tasks)[number]>();
+        for (const t of tasks) taskMap.set(t.id, t);
+
+        const everyTargetExplicitlyCompleted =
+          tasks.length > 0 &&
+          sess.taskIds.every((id) => {
+            const found = taskMap.get(id);
+            return Boolean(found && found.completed) || sess.webhookConfirmedIds.has(id) || mgramWebhookConfirmed.has(`${sess.tgId}:${id}`);
+          });
+
+        const completedArray: number[] = Array.isArray(payload.completed_tasks)
+          ? payload.completed_tasks.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n))
+          : [];
+        const everyTargetInCompletedArray =
+          completedArray.length > 0 && sess.taskIds.every((id) => completedArray.includes(id));
+
+        verifiedCompleted =
+          everyTargetExplicitlyCompleted ||
+          everyTargetInCompletedArray ||
+          (payload.completed === true && payload.earned === true && incomplete.length === 0);
+      }
+    }
+
+    if (verifiedCompleted) {
+      for (const id of sess.taskIds) {
+        mgramWebhookConfirmed.delete(`${sess.tgId}:${id}`);
+      }
       sess.completed = true;
       const adProof = issueMgramProofToken(db, sess.blockKey, sess.actorKey, sess.tgId, now);
       sess.proofToken = adProof;
@@ -6209,7 +6277,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         blockId: 'mgram',
         actorKey: sess.actorKey,
         tgId: sess.tgId,
-        detail: `MGRAM подтвердил выполнение задания (${sess.blockKey})`,
+        detail: `MGRAM подтвердил выполнение задания #${sess.taskIds.join(', ')} (${sess.blockKey})`,
       });
       return res.json({
         ok: 1,
@@ -6231,7 +6299,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         link: t.link,
         buttonText: t.buttonText,
       })),
-      message: 'Задание ещё не выполнено. Перейдите по ссылке, выполните условие и нажмите «Проверить».',
+      message: 'Задание ещё не выполнено. Перейдите по ссылке, полностью выполните условие и нажмите «Проверить».',
     });
   });
 
@@ -6268,7 +6336,25 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
 
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const uid = String(body.user_id || body.data?.user_id || '').replace(/[^0-9]/g, '').slice(0, 24);
-    const taskId = Number(body.task_id || body.data?.task_id || 0);
+    const taskId = Math.trunc(Number(body.task_id || body.data?.task_id || 0));
+    const evName = String(body.event || body.type || 'task').trim().toLowerCase();
+    const isNegative = /refund|cancel|abort|fail|reject|unsubscribe/.test(evName);
+    const isCompletedEv = !isNegative && (evName === 'task' || /complete|earned|done|success|sub/.test(evName));
+    if (uid && taskId > 0) {
+      if (isNegative) {
+        mgramWebhookConfirmed.delete(`${uid}:${taskId}`);
+        for (const s of mgramSessions.values()) {
+          if (s.tgId === uid) s.webhookConfirmedIds.delete(taskId);
+        }
+      } else if (isCompletedEv) {
+        mgramWebhookConfirmed.set(`${uid}:${taskId}`, Date.now());
+        for (const s of mgramSessions.values()) {
+          if (s.tgId === uid && s.taskIds.includes(taskId)) {
+            s.webhookConfirmedIds.add(taskId);
+          }
+        }
+      }
+    }
     if (uid) {
       pushAdEvent(ctx, {
         type: 's2s',
@@ -6276,7 +6362,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         blockId: 'mgram',
         actorKey: `user:tg_${uid}`,
         tgId: uid,
-        detail: `MGRAM webhook (${String(body.event || body.type || 'task')}${taskId ? ` #${taskId}` : ''})`,
+        detail: `MGRAM webhook (${evName}${taskId ? ` #${taskId}` : ''})`,
       });
     }
     return res.status(200).json({ ok: true });
@@ -6540,11 +6626,12 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         if (cdLeft > 0) {
           return failStart(`Перерыв между рекламами: подождите ещё ${fmtCooldownWords(cdLeft)}.`, { category: 'cooldown', blockId });
         }
-      } else if ((blockKey === 'sponsor_long' || blockKey === 'sponsor_short' || blockKey === 'sponsor_banner') && actor.teamId) {
+      } else if (blockKey === 'sponsor_long' && actor.teamId) {
         const sp = SPONSORS.find((x) => x.blockKey === blockKey);
         if (sp) {
           const st = ensureSponsorState(db, actor.teamId);
-          if (Number(st.views[sp.id] || 0) >= sp.maxViews) {
+          const isUnlimited = !!sp.unlimited || sp.maxViews <= 0;
+          if (!isUnlimited && Number(st.views[sp.id] || 0) >= sp.maxViews) {
             return failStart(`Лимит показов у спонсора «${sp.name}» исчерпан (${sp.maxViews}/${sp.maxViews}) в этом 24-часовом цикле.`, { category: 'limit', blockId });
           }
           const cdLeft = getCooldownLeftMs(st.lastAdAt[sp.id]);
@@ -7086,9 +7173,10 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     const actor = resolveActor(req);
     const st = ensureSponsorState(db, req.tid);
     const currentViews = Number(st.views[sp.id] || 0);
+    const isUnlimited = !!sp.unlimited || sp.maxViews <= 0;
     const isMgram = isVerifiedMgramProof(req.body?.adProof, sp.blockKey, actor.actorKey, req.me?.role);
     if (!isMgram) {
-      if (currentViews >= sp.maxViews) {
+      if (!isUnlimited && currentViews >= sp.maxViews) {
         const err = `Лимит показов у спонсора «${sp.name}» исчерпан (${sp.maxViews}/${sp.maxViews}) в этом 24-часовом цикле.`;
         recordAdFailure(ctx, { stage: 'credit', category: 'limit', blockKey: sp.blockKey, actorKey: actor.actorKey, detail: err });
         return ctx.fail(res, err);
@@ -7112,10 +7200,13 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     const db = ctx.getDb();
     const actor = resolveActor(req);
     const st = ensureSponsorState(db, req.tid);
-    const totalViews = SPONSORS.reduce((acc, s) => acc + Math.min(s.maxViews, Number(st.views[s.id] || 0)), 0);
+    const totalViews =
+      SPONSORS.reduce((acc, s) => acc + Number(st.views[s.id] || 0), 0) +
+      Number(st.views.tbank || 0) +
+      Number(st.views.aeroflot || 0);
     if (totalViews < RFS_REQUIRED_VIEWS) {
-      const err = `Сначала нужно просмотреть все ${RFS_REQUIRED_VIEWS} реклам у спонсоров (сейчас ${totalViews}/${RFS_REQUIRED_VIEWS}).`;
-      recordAdFailure(ctx, { stage: 'credit', category: 'other', blockKey: 'rfs_bonus', actorKey: actor.actorKey, detail: err, userMistake: err, howToFix: `Досмотрите все ${RFS_REQUIRED_VIEWS} реклам у 3 спонсоров перед получением бонуса РФС.` });
+      const err = `Сначала нужно просмотреть ${RFS_REQUIRED_VIEWS} реклам Adsgram у спонсора (сейчас ${totalViews}/${RFS_REQUIRED_VIEWS}).`;
+      recordAdFailure(ctx, { stage: 'credit', category: 'other', blockKey: 'rfs_bonus', actorKey: actor.actorKey, detail: err, userMistake: err, howToFix: `Досмотрите ${RFS_REQUIRED_VIEWS} реклам Adsgram у спонсора перед получением бонуса РФС.` });
       return ctx.fail(res, err);
     }
     const isMgram = isVerifiedMgramProof(req.body?.adProof, 'rfs_bonus', actor.actorKey, req.me?.role);
@@ -7157,10 +7248,13 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         teamId: t.id,
         amount: reward,
         type: 'rfs_bonus_ad',
-        typeLabel: 'Бонус от РФС',
+        ...(isMgram ? { isMgram: true } : {}),
+        typeLabel: isMgram ? 'Бонус от РФС (MGRAM)' : 'Бонус от РФС',
         description: isActivation
           ? `Бонус от РФС активирован (после ${RFS_REQUIRED_VIEWS}/${RFS_REQUIRED_VIEWS} реклам): +€${reward.toLocaleString('ru-RU')}`
-          : `Бонусная реклама РФС #${st.rfsExtraViews}: +€${reward.toLocaleString('ru-RU')}`,
+          : isMgram
+            ? `Бонусная реклама РФС MGRAM #${st.rfsMgramViews}: +€${reward.toLocaleString('ru-RU')}`
+            : `Бонусная реклама РФС #${st.rfsExtraViews}: +€${reward.toLocaleString('ru-RU')}`,
         date: nowIso,
       });
     }
@@ -7168,7 +7262,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     st.history.unshift({
       id: 'sph_' + ctx.uid(),
       sponsorId: 'rfs',
-      sponsorName: 'Бонус от РФС',
+      sponsorName: isMgram ? 'Бонус от РФС · MGRAM' : 'Бонус от РФС',
       approved: true,
       amount: reward,
       date: nowIso,
@@ -7176,18 +7270,28 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     st.history = st.history.slice(0, 30);
 
     const dbStat = ensureDbAdStat(db, 'rfs_bonus');
-    dbStat.approved = Number(dbStat.approved || 0) + 1;
-    dbStat.eur = Number(dbStat.eur || 0) + reward;
+    if (isMgram) {
+      dbStat.mgramApproved = Number(dbStat.mgramApproved || 0) + 1;
+      dbStat.mgramEur = Number(dbStat.mgramEur || 0) + reward;
+      const mgGlobal = ensureDbAdStat(db, 'mgram_global');
+      mgGlobal.eur = Number(mgGlobal.eur || 0) + reward;
+      mgGlobal.lastAt = Date.now();
+    } else {
+      dbStat.approved = Number(dbStat.approved || 0) + 1;
+      dbStat.eur = Number(dbStat.eur || 0) + reward;
+    }
     dbStat.lastAt = Date.now();
 
     pushAdEvent(ctx, {
       type: 'credit',
       blockKey: 'rfs_bonus',
-      blockId: getAdsgramBlocks(db).rfs_bonus || 'rfs_bonus',
+      blockId: isMgram ? 'mgram' : (getAdsgramBlocks(db).rfs_bonus || 'rfs_bonus'),
       actorKey: `club:${req.tid}`,
       detail: isActivation
-        ? `Активирован бонус от РФС: +€${reward.toLocaleString('ru-RU')}`
-        : `Бонусная реклама РФС #${st.rfsExtraViews}: +€${reward.toLocaleString('ru-RU')}`,
+        ? `Активирован бонус от РФС${isMgram ? ' (MGRAM)' : ''}: +€${reward.toLocaleString('ru-RU')}`
+        : isMgram
+          ? `Бонусная реклама РФС MGRAM #${st.rfsMgramViews}: +€${reward.toLocaleString('ru-RU')}`
+          : `Бонусная реклама РФС #${st.rfsExtraViews}: +€${reward.toLocaleString('ru-RU')}`,
       eur: reward,
     });
 
@@ -8169,18 +8273,21 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         clubHistoryMap[tid].count += 1;
         if (ts > clubHistoryMap[tid].lastAt) clubHistoryMap[tid].lastAt = ts;
       }
-      let bKey = 'sponsor_long';
-      if (bh.type === 'rfs_bonus_ad') {
-        bKey = 'rfs_bonus';
-      } else {
-        const lbl = String(bh.typeLabel || bh.description || '');
-        if (lbl.includes('Т-Банк')) bKey = 'sponsor_short';
-        else if (lbl.includes('Аэрофлот')) bKey = 'sponsor_banner';
-        else bKey = 'sponsor_long';
+      const isMgramHist = bh.isMgram === true || String(bh.typeLabel || '').includes('(MGRAM)') || String(bh.description || '').includes('(MGRAM)');
+      if (!isMgramHist) {
+        let bKey = 'sponsor_long';
+        if (bh.type === 'rfs_bonus_ad') {
+          bKey = 'rfs_bonus';
+        } else {
+          const lbl = String(bh.typeLabel || bh.description || '');
+          if (lbl.includes('Т-Банк')) bKey = 'sponsor_short';
+          else if (lbl.includes('Аэрофлот')) bKey = 'sponsor_banner';
+          else bKey = 'sponsor_long';
+        }
+        spEurByBlock[bKey].approved += 1;
+        spEurByBlock[bKey].eur += amt;
+        if (ts > spEurByBlock[bKey].lastAt) spEurByBlock[bKey].lastAt = ts;
       }
-      spEurByBlock[bKey].approved += 1;
-      spEurByBlock[bKey].eur += amt;
-      if (ts > spEurByBlock[bKey].lastAt) spEurByBlock[bKey].lastAt = ts;
     }
 
     // Current active cycle sums
@@ -8293,7 +8400,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     // Reward label helper
     const rewardLabelOf = (key: string) => {
       switch (key) {
-        case 'sponsor_long': return '+€750 (95%)';
+        case 'sponsor_long': return '+€1 000 (95% · безлимит)';
         case 'sponsor_short': return '+€500 (95%)';
         case 'sponsor_banner': return '+€250 (95%)';
         case 'rfs_bonus': return '+€1 000';
@@ -8479,9 +8586,9 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         const resetAt = cycleValid ? rawSt.cycleStartedAt + CYCLE_MS : null;
         const remainingMs = resetAt ? Math.max(0, resetAt - now) : 0;
 
-        const gViews = cycleValid ? Math.min(10, Number(rawSt.views?.gazprom_neft || 0)) : 0;
-        const tViews = cycleValid ? Math.min(10, Number(rawSt.views?.tbank || 0)) : 0;
-        const aViews = cycleValid ? Math.min(10, Number(rawSt.views?.aeroflot || 0)) : 0;
+        const gViews = cycleValid ? Number(rawSt.views?.gazprom_neft || 0) : 0;
+        const tViews = cycleValid ? Number(rawSt.views?.tbank || 0) : 0;
+        const aViews = cycleValid ? Number(rawSt.views?.aeroflot || 0) : 0;
         const totalViewsCycle = gViews + tViews + aViews;
         const earnedEurCycle = cycleValid ? Number(rawSt.earnedEur || 0) : 0;
         const rfsEarnedEurCycle = cycleValid ? Number(rawSt.rfsEarnedEur || 0) : 0;
@@ -8515,6 +8622,9 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
           cycleActive: cycleValid,
           resetAt,
           remainingMs,
+          sponsorViews: totalViewsCycle,
+          sponsorApproved: cycleValid ? (Number(rawSt.approved?.gazprom_neft || 0) + Number(rawSt.approved?.tbank || 0) + Number(rawSt.approved?.aeroflot || 0)) : 0,
+          sponsorDeclined: cycleValid ? (Number(rawSt.declined?.gazprom_neft || 0) + Number(rawSt.declined?.tbank || 0) + Number(rawSt.declined?.aeroflot || 0)) : 0,
           gazpromViews: gViews,
           gazpromApproved: cycleValid ? Number(rawSt.approved?.gazprom_neft || 0) : 0,
           gazpromDeclined: cycleValid ? Number(rawSt.declined?.gazprom_neft || 0) : 0,
@@ -8645,6 +8755,8 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
           webhookUrl: mgramWebhookUrl,
           shown: Number(mgramStat.shown || 0),
           completed: Number(mgramStat.completed || 0),
+          eur: Number(mgramStat.eur || 0),
+          coins: Number(mgramStat.coins || 0),
         },
         linkni: {
           enabled: linkniCfg.enabled,
@@ -8776,8 +8888,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       if (Number.isFinite(h)) db.settings.flyeroIntervalHours = Math.max(0, Math.min(168, Math.round(h * 100) / 100));
     }
     if (b.flyeroTasksLimit !== undefined) {
-      const tl = Number(b.flyeroTasksLimit);
-      if (Number.isFinite(tl)) db.settings.flyeroTasksLimit = Math.max(1, Math.min(3, Math.round(tl)));
+      db.settings.flyeroTasksLimit = 1;
     }
     if (b.requireFlyeroOutsideTg !== undefined) {
       db.settings.requireFlyeroOutsideTg = !!b.requireFlyeroOutsideTg;

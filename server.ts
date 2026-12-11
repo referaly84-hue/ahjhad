@@ -31334,7 +31334,7 @@ app.get("/api/admin/secrets", admin, async (req, res) => {
     flyeroKeyMasked: maskSecretKey(resolveFlyeroApiKey()),
     flyeroEnabled: db.settings?.flyeroEnabled !== false,
     flyeroIntervalHours: Number.isFinite(Number(db.settings?.flyeroIntervalHours)) ? Math.max(0, Math.min(168, Number(db.settings.flyeroIntervalHours))) : 24,
-    flyeroTasksLimit: Number.isFinite(Number(db.settings?.flyeroTasksLimit)) ? Math.max(1, Math.min(3, Math.round(Number(db.settings.flyeroTasksLimit)))) : 1,
+    flyeroTasksLimit: 1,
     requireFlyeroOutsideTg: !!db.settings?.requireFlyeroOutsideTg,
     hasMgramApiKey: !!resolveMgramApiKey(),
     mgramKeyMasked: maskSecretKey(resolveMgramApiKey()),
@@ -37143,7 +37143,7 @@ app.get("/api/admin/overview", admin, async (req, res) => {
       flyeroKeyMasked: maskSecretKey(resolveFlyeroApiKey()),
       flyeroEnabled: db.settings.flyeroEnabled !== false,
       flyeroIntervalHours: Number.isFinite(Number(db.settings.flyeroIntervalHours)) ? Math.max(0, Math.min(168, Number(db.settings.flyeroIntervalHours))) : 24,
-      flyeroTasksLimit: Number.isFinite(Number(db.settings.flyeroTasksLimit)) ? Math.max(1, Math.min(3, Math.round(Number(db.settings.flyeroTasksLimit)))) : 1,
+      flyeroTasksLimit: 1,
       requireFlyeroOutsideTg: !!db.settings.requireFlyeroOutsideTg,
       flyeroPassedUsersCount: db.flyeroPasses ? Object.keys(db.flyeroPasses).length : 0,
       hasMgramApiKey: !!resolveMgramApiKey(),
@@ -38144,8 +38144,7 @@ app.post("/api/admin/settings", admin, async (req, res) => {
     if (Number.isFinite(fh)) s.flyeroIntervalHours = Math.max(0, Math.min(168, Math.round(fh * 100) / 100));
   }
   if (b.flyeroTasksLimit !== undefined) {
-    const fl = Number(b.flyeroTasksLimit);
-    if (Number.isFinite(fl)) s.flyeroTasksLimit = Math.max(1, Math.min(3, Math.round(fl)));
+    s.flyeroTasksLimit = 1;
   }
   if (b.requireFlyeroOutsideTg !== undefined) {
     s.requireFlyeroOutsideTg = !!b.requireFlyeroOutsideTg;
@@ -38225,7 +38224,7 @@ app.post("/api/admin/settings", admin, async (req, res) => {
     flyeroKeyMasked: maskSecretKey(resolveFlyeroApiKey()),
     flyeroEnabled: db.settings.flyeroEnabled !== false,
     flyeroIntervalHours: Number.isFinite(Number(db.settings.flyeroIntervalHours)) ? Math.max(0, Math.min(168, Number(db.settings.flyeroIntervalHours))) : 24,
-    flyeroTasksLimit: Number.isFinite(Number(db.settings.flyeroTasksLimit)) ? Math.max(1, Math.min(3, Math.round(Number(db.settings.flyeroTasksLimit)))) : 1,
+    flyeroTasksLimit: 1,
     requireFlyeroOutsideTg: !!db.settings.requireFlyeroOutsideTg,
     hasMgramApiKey: !!resolveMgramApiKey(),
     mgramKeyMasked: maskSecretKey(resolveMgramApiKey()),
